@@ -1308,6 +1308,212 @@ class SourceManifestTests(unittest.TestCase):
                     )
                     self.assertEqual(expected_sleeps, sleep_log.read_text(encoding="utf-8").splitlines())
 
+    def test_ci_restores_an_audio_apt_cache_that_only_main_writes(self) -> None:
+        workflows = ROOT / ".github" / "workflows"
+        check = (workflows / "check.yml").read_text(encoding="utf-8")
+        writer = (workflows / "audio-apt-cache.yml").read_text(encoding="utf-8")
+        script = (ROOT / "tools" / "audio-apt-cache.sh").read_text(encoding="utf-8")
+        restore = "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"
+        save = "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"
+
+        # Every Check job seeds the cache mounts before its first image build,
+        # and only when main's entry for the exact key was restored.
+        jobs = re.split(r"\n  (?=[a-z-]+:\n)", check.split("\njobs:\n", 1)[1])
+        self.assertEqual(3, len(jobs))
+        for job in jobs:
+            order = [
+                job.index("docker login ghcr.io"),
+                job.index("tools/audio-apt-cache.sh key"),
+                job.index(restore),
+                job.index("if: steps.audio-apt-cache.outputs.cache-hit == 'true'"),
+                job.index('tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"'),
+                job.index("tools/build-audio-image.sh --platform linux/amd64"),
+            ]
+            self.assertEqual(sorted(order), order)
+            self.assertIn("path: ${{ runner.temp }}/audio-apt-cache", job)
+            self.assertIn("key: ${{ steps.audio-apt-key.outputs.key }}", job)
+
+        # Only the dedicated writer saves, never on a pull request, and only
+        # after both images rebuilt from the export with the mirror blocked.
+        for workflow in workflows.glob("*.yml"):
+            text = workflow.read_text(encoding="utf-8")
+            self.assertNotIn("actions/cache@", text, workflow.name)
+            self.assertEqual(
+                workflow.name == "audio-apt-cache.yml", "actions/cache/save" in text, workflow.name,
+            )
+        self.assertEqual(1, writer.count(save))
+        self.assertRegex(
+            writer, r"(?m)^    if: github\.event_name == 'pull_request' \|\| github\.ref == 'refs/heads/main'$",
+        )
+        self.assertRegex(writer, r"(?m)^        if: github\.event_name != 'pull_request'$")
+        save_step = writer.split("      - name: Save cache\n", 1)[1]
+        self.assertIn("github.event_name != 'pull_request'", save_step)
+        self.assertIn("steps.restore.outputs.cache-hit != 'true'", save_step)
+        proof = writer.split("      - name: Rebuild them from the export with the snapshot unreachable\n", 1)[1]
+        proof = proof.split("      - name: Save cache\n", 1)[0]
+        self.assertLess(
+            proof.index("docker builder prune --all --force\n"),
+            proof.index('tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"'),
+        )
+        # --no-cache would replace the seeded cache mounts with empty ones.
+        for text in (proof, script):
+            code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+            self.assertFalse(any("--no-cache" in line for line in code))
+        self.assertIn("--add-host snapshot.ubuntu.com:127.0.0.1", proof)
+        self.assertIn("tools/audio/Dockerfile tools/audio/playtest.Dockerfile", proof)
+        self.assertNotRegex(writer, r"docker (buildx )?build\s")
+
+        # The key hashes every audio Dockerfile and toolchain manifest, and the
+        # writer runs whenever one of them, or its own tooling, changes.
+        key_files = re.search(r"(?ms)^key_files=\(\n(.*?)^\)$", script).group(1).split()
+        self.assertEqual(sorted(key_files), key_files)
+        self.assertLessEqual(
+            {
+                path.relative_to(ROOT).as_posix()
+                for pattern in ("tools/audio/*Dockerfile", "manifests/*audio-toolchain.json")
+                for path in ROOT.glob(pattern)
+            } | {"tools/audio-apt-cache.sh"},
+            set(key_files),
+        )
+        trigger_paths = re.findall(r"(?ms)^    paths:\n((?:      - \S+\n)+)", writer)
+        self.assertEqual(2, len(trigger_paths))
+        self.assertEqual(trigger_paths[0], trigger_paths[1])
+        self.assertEqual(
+            sorted([*key_files, ".github/workflows/audio-apt-cache.yml", "tools/build-audio-image.sh"]),
+            trigger_paths[0].replace("      - ", "").split(),
+        )
+
+        # Seed and export address the cache mounts exactly as the Dockerfiles
+        # declare them, and release builds never restore the cache.
+        for dockerfile in ROOT.glob("tools/audio/*Dockerfile"):
+            mounts = re.findall(r"--mount=type=cache,\S+", dockerfile.read_text(encoding="utf-8"))
+            self.assertEqual(2, len(mounts), dockerfile.name)
+            for mount in mounts:
+                self.assertIn(mount, script)
+        for release_path in (
+            workflows / "release.yml",
+            ROOT / "tools" / "build-release-assets.sh",
+            ROOT / "tools" / "build-audio-image.sh",
+        ):
+            self.assertNotIn("audio-apt-cache", release_path.read_text(encoding="utf-8"), release_path.name)
+
+    def test_audio_apt_cache_keys_exports_and_seeds_through_the_image_wrapper(self) -> None:
+        script = ROOT / "tools" / "audio-apt-cache.sh"
+        key_files = re.search(
+            r"(?ms)^key_files=\(\n(.*?)^\)$", script.read_text(encoding="utf-8"),
+        ).group(1).split()
+        listing = "".join(
+            f"{hashlib.sha256((ROOT / name).read_bytes()).hexdigest()}  {name}\n" for name in key_files
+        )
+        completed = subprocess.run(
+            [str(script), "key"], cwd=ROOT / "tests", check=True, text=True, stdout=subprocess.PIPE,
+        )
+        self.assertEqual(
+            f"audio-apt-linux-amd64-{hashlib.sha256(listing.encode()).hexdigest()}\n", completed.stdout,
+        )
+        runtime_dockerfile = (ROOT / "tools" / "audio" / "Dockerfile").read_text(encoding="utf-8")
+        syntax = runtime_dockerfile.splitlines()[0]
+        self.assertTrue(syntax.startswith("# syntax=docker/dockerfile:1@sha256:"))
+        base = re.search(r"(?m)^FROM (\S+)$", runtime_dockerfile).group(1)
+        run_argument = r"\[--build-arg\]\[AUDIO_APT_CACHE_RUN=\d{8}T\d{6}\.\d{9}Z-\d+\]"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            fakes = temporary_path / "bin"
+            fakes.mkdir()
+            (fakes / "docker").write_text(
+                "#!/bin/sh\n"
+                "{ printf '[%s]' \"$@\"; echo; } >>\"$FAKE_DOCKER_LOG\"\n"
+                "previous=\n"
+                "for argument; do\n"
+                "  case $previous in\n"
+                "    --file) cp \"$argument\" \"$FAKE_DOCKERFILE\" ;;\n"
+                "    --output) destination=${argument#type=local,dest=} ;;\n"
+                "  esac\n"
+                "  previous=$argument\n"
+                "done\n"
+                "if [ -n \"${destination:-}\" ] && [ \"$FAKE_EXPORT\" = packages ]; then\n"
+                "  mkdir -p \"$destination/archives\" \"$destination/lists\"\n"
+                "  : >\"$destination/archives/ffmpeg.deb\"\n"
+                "  : >\"$destination/lists/snapshot_dists_resolute_InRelease\"\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            (fakes / "docker").chmod(0o755)
+            docker_log = temporary_path / "docker.log"
+            dockerfile = temporary_path / "Dockerfile"
+
+            def run(*arguments: str, export: str = "packages") -> subprocess.CompletedProcess[str]:
+                docker_log.write_text("", encoding="utf-8")
+                dockerfile.unlink(missing_ok=True)
+                return subprocess.run(
+                    [str(script), *arguments],
+                    cwd=temporary_path,
+                    env=dict(
+                        os.environ,
+                        PATH=f"{fakes}:{os.environ['PATH']}",
+                        FAKE_DOCKER_LOG=str(docker_log),
+                        FAKE_DOCKERFILE=str(dockerfile),
+                        FAKE_EXPORT=export,
+                        GITHUB_ACTIONS="false",
+                    ),
+                    check=False,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+            completed = run("export", "cache")
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertIn("cache: 1 packages, 1 release indexes", completed.stdout)
+            calls = docker_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(1, len(calls))
+            self.assertRegex(
+                calls[0],
+                r"^\[build\]\[--platform\]\[linux/amd64\]" + run_argument + r"\[--file\]\[[^]]+/Dockerfile\]"
+                r"\[--output\]\[type=local,dest=cache\]\[[^]]+/context\]$",
+            )
+            export_dockerfile = dockerfile.read_text(encoding="utf-8")
+            self.assertTrue(export_dockerfile.startswith(
+                f"{syntax}\n\nFROM {base} AS collect\nUSER root\nARG AUDIO_APT_CACHE_RUN\nRUN ",
+            ))
+            self.assertIn("FROM scratch\nCOPY --from=collect /audio-apt-cache/ /\n", export_dockerfile)
+
+            completed = run("export", "cache")
+            self.assertEqual(1, completed.returncode)
+            self.assertIn("export directory must be empty: cache", completed.stderr)
+            self.assertEqual("", docker_log.read_text(encoding="utf-8"))
+
+            completed = run("seed", "cache")
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertIn("cache: 1 packages, 1 release indexes", completed.stdout)
+            self.assertRegex(
+                docker_log.read_text(encoding="utf-8"),
+                r"^\[build\]\[--platform\]\[linux/amd64\]" + run_argument
+                + r"\[--file\]\[[^]]+/Dockerfile\]\[cache\]\n$",
+            )
+            seed_dockerfile = dockerfile.read_text(encoding="utf-8")
+            self.assertTrue(seed_dockerfile.startswith(
+                f"{syntax}\n\nFROM {base}\nUSER root\nARG AUDIO_APT_CACHE_RUN\nRUN ",
+            ))
+            self.assertIn("RUN --mount=type=bind,target=/audio-apt-cache \\\n", seed_dockerfile)
+            for mounts in (export_dockerfile, seed_dockerfile):
+                self.assertIn("--mount=type=cache,target=/var/cache/apt,sharing=locked", mounts)
+                self.assertIn("--mount=type=cache,target=/var/lib/apt/lists,sharing=locked", mounts)
+
+            for arguments, export, diagnostic, builds in (
+                (("export", "empty-export"), "nothing", "empty-export holds no .deb packages", 1),
+                (("seed", "missing"), "packages", "missing holds no .deb packages", 0),
+                (("seed",), "packages", "usage:", 0),
+                (("key", "extra"), "packages", "usage:", 0),
+                (("restore", "cache"), "packages", "usage:", 0),
+            ):
+                with self.subTest(arguments=arguments):
+                    completed = run(*arguments, export=export)
+                    self.assertNotEqual(0, completed.returncode)
+                    self.assertIn(diagnostic, completed.stderr)
+                    self.assertEqual(builds, len(docker_log.read_text(encoding="utf-8").splitlines()))
+
     def test_publisher_fails_closed_when_host_status_is_dirty_or_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fake_git = Path(temporary) / "git"

@@ -34,6 +34,11 @@
 - Validate that required license files are non-empty, all referenced assets are
   tracked regular files, release packaging is deterministic, and consumer locks
   change coherently when a release is consumed.
+- Check jobs may seed BuildKit's apt cache mounts from the audio apt cache
+  (`tools/audio-apt-cache.sh`), which only main writes, after
+  `.github/workflows/audio-apt-cache.yml` has rebuilt both images from it with
+  the snapshot unreachable. Release builds never restore it. Its key must hash
+  every audio Dockerfile and toolchain manifest.
 - Advisory `Dependency review` covers revisions where the workflow exists. Before
   merge, Codex reads the latest current-HEAD job summary even if a bot comment
   exists; fix actionable introduced risk or record explicit maintainer-accepted

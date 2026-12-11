@@ -95,8 +95,29 @@ These retries ride out a partly degraded mirror. Counting only package
 fetches, and assuming failures are independent, a build has at most about a 90%
 chance of succeeding while about 59% of requests fail (runtime image) or about
 82% (legacy-path images). Index fetches in `apt-get update` lower those figures
-further. A near-total outage still fails the build and needs a re-run once the
-mirror recovers.
+further. Without the apt cache below, a near-total outage still fails the
+build and needs a re-run once the mirror recovers.
+
+Check jobs also restore an audio apt cache, so that pull requests build through
+a full outage. `.github/workflows/audio-apt-cache.yml` is its only writer. On
+main, when no entry exists for the current key, it builds the runtime and
+playtest images from the snapshot and exports the .debs and the signed indexes
+apt fetched (`tools/audio-apt-cache.sh export`). It then clears all build cache,
+seeds only that export, and rebuilds both images with snapshot.ubuntu.com
+resolving to 127.0.0.1. Only if both succeed does it save the entry. The key
+hashes the three audio Dockerfiles, the three toolchain manifests and the
+script, so any change to them starts a new entry. Each Check job restores the
+entry for its exact key and copies it into BuildKit's apt cache mounts
+(`tools/audio-apt-cache.sh seed`) before its first image build. The build is
+unchanged: apt checks every cached .deb against its index and fetches only
+what is missing. If the mirror fails, apt warns and keeps the cached indexes.
+Pull requests can read main's entries but cannot write them, and a pull request
+that touches the cache inputs runs the same proof without saving. The writer
+also runs on Mondays and Thursdays, which keeps the entry from GitHub's
+seven-day eviction. Release builds (`release.yml`) never restore the cache, so
+they always fetch from the snapshot. The cache covers only
+snapshot.ubuntu.com: the base image, Dockerfile frontend, FreePats archive and
+license texts are still fetched on every build.
 
 The checked quality budget authoritatively generates and validates the release
 recipe. It renders signed 16-bit PCM at 48 kHz, explicitly disables
