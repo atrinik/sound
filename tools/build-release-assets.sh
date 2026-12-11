@@ -45,7 +45,7 @@ python3 tools/sound_release.py blockers >"${blockers_file}"
 blocker_count=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["count"])' "${blockers_file}")
 if [[ ${blocker_count} -eq 0 ]]; then
   rm "${blockers_file}"
-  docker build --platform linux/amd64 \
+  tools/build-audio-image.sh --platform linux/amd64 \
     --file tools/audio/Dockerfile --tag atrinik-sound-audio .
   docker run --rm --platform linux/amd64 \
     --user "$(id -u):$(id -g)" \
@@ -78,7 +78,7 @@ else
   echo "runtime archive blocked by ${blocker_count} recorded release findings" >&2
 fi
 
-docker build --platform linux/amd64 \
+tools/build-audio-image.sh --platform linux/amd64 \
   --file tools/audio/classic-runtime.Dockerfile \
   --tag atrinik-sound-classic-audio .
 classic_comparison_directory=$(mktemp -d)

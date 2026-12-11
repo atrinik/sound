@@ -36,7 +36,7 @@ jobs:
 
       - name: Build pinned audio toolchain
         run: >-
-          docker build --platform linux/amd64
+          tools/build-audio-image.sh --platform linux/amd64
           --file tools/audio/Dockerfile --tag atrinik-sound-audio .
 
       - name: Validate package publisher
@@ -58,7 +58,7 @@ jobs:
   runtime-fixtures:
     name: Deterministic Opus fixtures
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +74,7 @@ jobs:
 
       - name: Build pinned audio toolchain
         run: >-
-          docker build --platform linux/amd64
+          tools/build-audio-image.sh --platform linux/amd64
           --file tools/audio/Dockerfile --tag atrinik-sound-audio .
 
       - name: Preflight immutable source predecessors
@@ -144,7 +144,7 @@ jobs:
               "$(( $(date +%s) - job_started ))"
           }
           trap report_failure_timing EXIT
-          docker build --platform linux/amd64 \
+          tools/build-audio-image.sh --platform linux/amd64 \
             --file tools/audio/playtest.Dockerfile --tag atrinik-sound-audio .
           trap - EXIT
           printf 'playtest phase timing: toolchain=%ss\n' "$((SECONDS - started))"

@@ -589,6 +589,9 @@ class SourceManifestTests(unittest.TestCase):
         self.assertIn("--file tools/audio/Dockerfile", asset_job)
         self.assertIn("--file tools/audio/Dockerfile", runtime_job)
         self.assertIn("--file tools/audio/playtest.Dockerfile", playtest_job)
+        for image_builder in (asset_job, runtime_job, playtest_job, publisher):
+            self.assertIn("tools/build-audio-image.sh --platform linux/amd64", image_builder)
+            self.assertNotIn("docker build", image_builder)
         self.assertIn("build-classic-runtime", publisher)
         self.assertIn("verify-classic-runtime", publisher)
         self.assertIn("--network none", publisher)
@@ -1248,6 +1251,62 @@ class SourceManifestTests(unittest.TestCase):
                     sound_release.ensure_clean_release_input()
             with mock.patch.dict(sound_release.os.environ, {"ATRINIK_RELEASE_INPUT_ATTESTED": "1"}, clear=True):
                 sound_release.ensure_clean_release_input()
+
+    def test_audio_image_build_retries_failures_but_not_signals(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fakes = Path(temporary)
+            (fakes / "docker").write_text(
+                "#!/bin/sh\n"
+                "{ printf '[%s]' \"$@\"; echo; } >>\"$FAKE_DOCKER_LOG\"\n"
+                "calls=$(wc -l <\"$FAKE_DOCKER_LOG\" | tr -d ' ')\n"
+                "if [ \"$calls\" -ge \"$FAKE_DOCKER_SUCCEEDS_AT\" ]; then exit 0; fi\n"
+                "exit \"$FAKE_DOCKER_STATUS\"\n",
+                encoding="utf-8",
+            )
+            (fakes / "sleep").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >>\"$FAKE_SLEEP_LOG\"\n",
+                encoding="utf-8",
+            )
+            for fake in ("docker", "sleep"):
+                (fakes / fake).chmod(0o755)
+            for succeeds_at, status, expected_status, expected_calls, expected_sleeps in (
+                (2, 17, 0, 2, ["60"]),
+                (99, 17, 17, 3, ["60", "120"]),
+                (99, 130, 130, 1, []),
+            ):
+                with self.subTest(succeeds_at=succeeds_at, status=status):
+                    docker_log = fakes / "docker.log"
+                    sleep_log = fakes / "sleep.log"
+                    docker_log.write_text("", encoding="utf-8")
+                    sleep_log.write_text("", encoding="utf-8")
+                    environment = dict(
+                        os.environ,
+                        PATH=f"{temporary}:{os.environ['PATH']}",
+                        FAKE_DOCKER_LOG=str(docker_log),
+                        FAKE_DOCKER_SUCCEEDS_AT=str(succeeds_at),
+                        FAKE_DOCKER_STATUS=str(status),
+                        FAKE_SLEEP_LOG=str(sleep_log),
+                        GITHUB_ACTIONS="false",
+                    )
+                    completed = subprocess.run(
+                        [
+                            str(ROOT / "tools" / "build-audio-image.sh"),
+                            "--build-arg", "NOTE=two words",
+                            "--file", "tools/audio/Dockerfile", ".",
+                        ],
+                        cwd=ROOT,
+                        env=environment,
+                        check=False,
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    self.assertEqual(expected_status, completed.returncode, completed.stderr)
+                    self.assertEqual(
+                        ["[build][--build-arg][NOTE=two words][--file][tools/audio/Dockerfile][.]"] * expected_calls,
+                        docker_log.read_text(encoding="utf-8").splitlines(),
+                    )
+                    self.assertEqual(expected_sleeps, sleep_log.read_text(encoding="utf-8").splitlines())
 
     def test_publisher_fails_closed_when_host_status_is_dirty_or_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

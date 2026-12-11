@@ -81,6 +81,23 @@ legacy-path recipe delivered by the #27 conversion core. The byte-equivalent
 `manifests/playtest-audio-toolchain.json` remains separately named and
 nonpublishing; the release never relabels its marker or local output.
 
+CI and `tools/build-release-assets.sh` build these images through
+`tools/build-audio-image.sh`, which retries a failed `docker build` up to
+twice. It stops without retrying on Ctrl-C or SIGTERM. snapshot.ubuntu.com can
+answer individual package fetches with 5xx errors for hours, and one failed
+fetch fails the whole apt transaction. The apt cache mount outlives a failed
+build, so a retry fetches only the packages still missing. The two
+legacy-path Dockerfiles also raise apt's own per-file retries from 3 to 10,
+with apt's 30-second timeout set explicitly. `tools/audio/Dockerfile` keeps its
+released bytes and relies on the wrapper alone.
+
+These retries ride out a partly degraded mirror. Counting only package
+fetches, and assuming failures are independent, a build has at most about a 90%
+chance of succeeding while about 59% of requests fail (runtime image) or about
+82% (legacy-path images). Index fetches in `apt-get update` lower those figures
+further. A near-total outage still fails the build and needs a re-run once the
+mirror recovers.
+
 The checked quality budget authoritatively generates and validates the release
 recipe. It renders signed 16-bit PCM at 48 kHz, explicitly disables
 the tracker's otherwise-random dither, and encodes stereo music at
