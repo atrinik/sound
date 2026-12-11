@@ -1257,7 +1257,7 @@ class SourceManifestTests(unittest.TestCase):
             fakes = Path(temporary)
             (fakes / "docker").write_text(
                 "#!/bin/sh\n"
-                "printf '%s\\n' \"$*\" >>\"$FAKE_DOCKER_LOG\"\n"
+                "{ printf '[%s]' \"$@\"; echo; } >>\"$FAKE_DOCKER_LOG\"\n"
                 "calls=$(wc -l <\"$FAKE_DOCKER_LOG\" | tr -d ' ')\n"
                 "if [ \"$calls\" -ge \"$FAKE_DOCKER_SUCCEEDS_AT\" ]; then exit 0; fi\n"
                 "exit \"$FAKE_DOCKER_STATUS\"\n",
@@ -1303,7 +1303,7 @@ class SourceManifestTests(unittest.TestCase):
                     )
                     self.assertEqual(expected_status, completed.returncode, completed.stderr)
                     self.assertEqual(
-                        ["build --build-arg NOTE=two words --file tools/audio/Dockerfile ."] * expected_calls,
+                        ["[build][--build-arg][NOTE=two words][--file][tools/audio/Dockerfile][.]"] * expected_calls,
                         docker_log.read_text(encoding="utf-8").splitlines(),
                     )
                     self.assertEqual(expected_sleeps, sleep_log.read_text(encoding="utf-8").splitlines())

@@ -9,6 +9,9 @@
 # only the packages that are still missing.
 
 set -euo pipefail
+# Stop on Ctrl-C or SIGTERM even when docker exits with an ordinary status.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if (( $# == 0 )); then
   echo "usage: $0 DOCKER_BUILD_ARGUMENT..." >&2
@@ -23,7 +26,7 @@ for (( attempt = 1; ; attempt++ )); do
     exit 0
   fi
   if (( status > 128 )); then
-    # Killed by a signal, such as Ctrl-C or a cancelled job: stop.
+    # docker itself was killed by a signal: stop.
     exit "${status}"
   fi
   if (( attempt == attempts )); then
