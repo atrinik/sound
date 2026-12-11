@@ -1468,8 +1468,8 @@ class SourceManifestTests(unittest.TestCase):
 
         snapshot = re.search(
             r"(?m)^ARG UBUNTU_SNAPSHOT=https://(\S+)$", runtime_dockerfile,
-        ).group(1).rstrip("/").replace("/", "_")
-        self.assertEqual("snapshot.ubuntu.com_ubuntu_20260810T000000Z", snapshot)
+        ).group(1).replace("/", "_")
+        self.assertRegex(snapshot, r"^snapshot\.ubuntu\.com_ubuntu_\d{8}T\d{6}Z$")
 
         def write_cache(
             directory: Path, *, omit: str = "", source_types: str = "deb", extra: str = "",
@@ -1606,6 +1606,8 @@ class SourceManifestTests(unittest.TestCase):
                 ("sources/ubuntu.sources", "deb", "", "holds no .deb packages or no apt sources"),
                 (f"lists/{snapshot}_dists_noble-updates_InRelease", "deb", "",
                  f"no {snapshot} InRelease index for noble-updates"),
+                (f"lists/{snapshot}_dists_noble_InRelease", "deb", "",
+                 f"no {snapshot} InRelease index for noble"),
                 (f"lists/{snapshot}_dists_noble_main_binary-amd64_Packages.lz4", "deb", "",
                  f"no {snapshot} Packages index for noble main"),
                 ("", "deb-src", "", "configures no suites"),
@@ -1632,6 +1634,35 @@ class SourceManifestTests(unittest.TestCase):
                     self.assertNotEqual(0, completed.returncode)
                     self.assertIn(diagnostic, completed.stderr)
                     self.assertEqual(builds, len(docker_log.read_text(encoding="utf-8").splitlines()))
+
+            # The list prefix is derived only from a plain https snapshot URI;
+            # apt would name the lists of any other form differently.
+            pinned = re.search(r"(?m)^ARG UBUNTU_SNAPSHOT=(\S+)$", runtime_dockerfile).group(1)
+            for snapshot_uri in (
+                f"{pinned}/", pinned.replace("https://", "http://", 1),
+                pinned.replace("snapshot.ubuntu.com", "snapshot.ubuntu.com:8443", 1),
+                pinned.replace("snapshot.ubuntu.com", "snap_shot.ubuntu.com", 1),
+                pinned.replace("https://", "", 1),
+            ):
+                with self.subTest(snapshot_uri=snapshot_uri):
+                    tree = temporary_path / "tree"
+                    shutil.rmtree(tree, ignore_errors=True)
+                    (tree / "tools" / "audio").mkdir(parents=True)
+                    shutil.copy2(script, tree / "tools" / "audio-apt-cache.sh")
+                    (tree / "tools" / "audio" / "Dockerfile").write_text(
+                        runtime_dockerfile.replace(
+                            f"ARG UBUNTU_SNAPSHOT={pinned}\n", f"ARG UBUNTU_SNAPSHOT={snapshot_uri}\n",
+                        ),
+                        encoding="utf-8",
+                    )
+                    completed = subprocess.run(
+                        [str(tree / "tools" / "audio-apt-cache.sh"), "seed", str(temporary_path / "cache")],
+                        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=dict(os.environ, PATH=f"{fakes}:{os.environ['PATH']}",
+                                 FAKE_DOCKER_LOG=str(docker_log), FAKE_DOCKERFILE=str(dockerfile)),
+                    )
+                    self.assertEqual(1, completed.returncode)
+                    self.assertIn("pins no plain https UBUNTU_SNAPSHOT", completed.stderr)
 
     def test_publisher_fails_closed_when_host_status_is_dirty_or_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

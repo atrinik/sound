@@ -107,9 +107,9 @@ no entry exists, it builds every audio image from the snapshot and exports the
 (`tools/audio-apt-cache.sh export`). The export fails if an index is missing,
 because apt only warns when one fails to download. For every suite of the
 base image's binary (`Types: deb`) sources, it needs the InRelease of the
-pinned `UBUNTU_SNAPSHOT` and exactly one amd64 Packages index of that snapshot
-for each configured component that this InRelease lists as non-empty; indexes
-of other repositories or snapshots are ignored. The writer then clears all
+pinned `UBUNTU_SNAPSHOT` and at most one amd64 Packages index of that snapshot
+per configured component, exactly one where this InRelease lists the index as
+non-empty; indexes of other repositories or snapshots are ignored. The writer then clears all
 build cache, seeds only that export, rebuilds every image with
 snapshot.ubuntu.com resolving to 127.0.0.1, and then exports again from the
 seeded mounts. It saves the entry only if all of that succeeds, and fails if

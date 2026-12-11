@@ -21,9 +21,9 @@
 # Both refuse a DIR that lacks a .deb or the apt sources. For every suite of
 # a binary (Types: deb) stanza of those sources, they also require the
 # InRelease index of the UBUNTU_SNAPSHOT that tools/audio/Dockerfile pins, and
-# exactly one amd64 Packages index of that snapshot for each configured
-# component that this InRelease lists as non-empty. Indexes of other
-# repositories or snapshots are ignored. apt only warns when an index fails to
+# at most one amd64 Packages index of that snapshot per configured component:
+# exactly one where this InRelease lists the index as non-empty. Indexes of
+# other repositories or snapshots are ignored. apt only warns when an index fails to
 # download, so a capture taken while the mirror fails would otherwise be saved
 # with an index missing.
 #
@@ -73,19 +73,18 @@ dockerfile_header() {
 }
 
 # apt's file name prefix for the lists of the pinned snapshot: the URI without
-# its scheme, with / turned into _. apt escapes other characters, which a
-# snapshot URI does not use.
+# its scheme, with / turned into _. The Dockerfiles append the trailing /
+# themselves, and apt escapes characters such as _, : and ~, so only plain
+# https URIs without those characters are accepted.
 lists_prefix() {
-  local snapshot prefix
+  local snapshot rest
   snapshot=$(sed -n 's/^ARG UBUNTU_SNAPSHOT=//p' "${root}/tools/audio/Dockerfile")
-  prefix=${snapshot#https://}
-  prefix=${prefix%/}
-  prefix=${prefix//\//_}
-  if [[ ! ${prefix} =~ ^[A-Za-z0-9.-]+(_[A-Za-z0-9.-]+)*$ ]]; then
+  rest=${snapshot#https://}
+  if [[ ${snapshot} != https://* || ! ${rest} =~ ^[A-Za-z0-9.-]+(/[A-Za-z0-9.-]+)*$ ]]; then
     echo "tools/audio/Dockerfile pins no plain https UBUNTU_SNAPSHOT" >&2
     exit 1
   fi
-  printf '%s\n' "${prefix}"
+  printf '%s\n' "${rest//\//_}"
 }
 
 # Report what an exported cache holds, and fail if it cannot serve a build.
