@@ -9,9 +9,10 @@
 # only the packages that are still missing.
 
 set -euo pipefail
-# Stop on Ctrl-C or SIGTERM even when docker exits with an ordinary status.
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# Stop on Ctrl-C or SIGTERM even when docker exits with an ordinary status, and
+# re-raise the signal so that callers stop too.
+trap 'trap - INT; kill -INT "$$"' INT
+trap 'trap - TERM; kill -TERM "$$"' TERM
 
 if (( $# == 0 )); then
   echo "usage: $0 DOCKER_BUILD_ARGUMENT..." >&2
