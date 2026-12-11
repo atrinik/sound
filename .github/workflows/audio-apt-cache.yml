@@ -1,0 +1,123 @@
+name: Audio apt cache
+
+# The only writer of the audio apt cache that Check restores (see
+# tools/audio-apt-cache.sh). On main it restores the entry for the current key,
+# which also keeps GitHub from evicting it after seven unused days. If the
+# entry is missing, it builds the audio toolchain images from
+# snapshot.ubuntu.com, exports their apt downloads, proves that the images
+# rebuild from the export alone with the mirror unreachable, and only then
+# saves it. Pull requests that touch its inputs run the same proof on main's
+# entry when their key matches, or on a fresh export when it does not, and
+# never save; GitHub would scope anything they saved to the pull request
+# anyway. To replace a bad entry, delete it (`gh cache delete KEY`) and run
+# this workflow on main.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/audio-apt-cache.yml
+      - manifests/audio-toolchain.json
+      - manifests/classic-audio-toolchain.json
+      - manifests/playtest-audio-toolchain.json
+      - tools/audio-apt-cache.sh
+      - tools/audio/Dockerfile
+      - tools/audio/classic-runtime.Dockerfile
+      - tools/audio/playtest.Dockerfile
+      - tools/build-audio-image.sh
+  schedule:
+    - cron: '23 5 * * 1,4'
+  workflow_dispatch:
+
+concurrency:
+  group: audio-apt-cache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  refresh:
+    name: Refresh audio apt cache
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute cache key
+        id: key
+        run: |
+          key=$(tools/audio-apt-cache.sh key)
+          printf 'key=%s\n' "${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cache
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Log in to GitHub Container Registry
+        if: >-
+          github.event_name == 'pull_request'
+          || steps.restore.outputs.cache-hit != 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          printf '%s' "${GHCR_TOKEN}"
+          | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Build the toolchain images from the snapshot
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          for dockerfile in tools/audio/*Dockerfile; do
+            tools/build-audio-image.sh --platform linux/amd64 --file "${dockerfile}" .
+          done
+          tools/audio-apt-cache.sh export "${RUNNER_TEMP}/audio-apt-cache"
+
+      - name: Rebuild them from the cache with the snapshot unreachable
+        if: >-
+          github.event_name == 'pull_request'
+          || steps.restore.outputs.cache-hit != 'true'
+        # Pruning drops both the cache mounts and the cached layers, so the apt
+        # steps run again with only the seeded files. (--no-cache would replace
+        # the seeded cache mounts with empty ones.)
+        run: |
+          docker builder prune --all --force
+          tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"
+          for dockerfile in tools/audio/*Dockerfile; do
+            tools/build-audio-image.sh --platform linux/amd64 \
+              --add-host snapshot.ubuntu.com:127.0.0.1 --file "${dockerfile}" .
+          done
+          # Export again, offline, so that a pull request whose key matches
+          # main's entry still exercises export and its checks.
+          tools/audio-apt-cache.sh export "${RUNNER_TEMP}/audio-apt-cache-again"
+
+      - name: Save cache
+        if: >-
+          github.event_name != 'pull_request'
+          && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.key.outputs.key }}
+
+      # actions/cache/save only warns when an upload fails.
+      - name: Check that the cache was saved
+        if: >-
+          github.event_name != 'pull_request'
+          && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          fail-on-cache-miss: true
