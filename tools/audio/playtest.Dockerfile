@@ -29,8 +29,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     printf '%s\n' \
         'Acquire::Retries "10";' \
-        'Acquire::http::Timeout "60";' \
-        'Acquire::https::Timeout "60";' \
+        'Acquire::http::Timeout "30";' \
+        'Acquire::https::Timeout "30";' \
         >/etc/apt/apt.conf.d/80atrinik-snapshot-retries \
     && sed -i \
         -e "s|http://archive.ubuntu.com/ubuntu/|${UBUNTU_SNAPSHOT}/|" \

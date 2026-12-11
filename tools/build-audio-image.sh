@@ -22,6 +22,10 @@ for (( attempt = 1; ; attempt++ )); do
   if (( status == 0 )); then
     exit 0
   fi
+  if (( status > 128 )); then
+    # Killed by a signal, such as Ctrl-C or a cancelled job: stop.
+    exit "${status}"
+  fi
   if (( attempt == attempts )); then
     echo "docker build failed ${attempts} times; giving up" >&2
     exit "${status}"
