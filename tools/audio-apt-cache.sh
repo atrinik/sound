@@ -18,12 +18,14 @@
 #   seed DIR       Copy an exported DIR into the current builder's apt cache
 #                  mounts.
 #
-# Both refuse a DIR that lacks a .deb or the apt sources, or that lacks, for
-# a suite of a binary (Types: deb) stanza of those sources, its snapshot
-# InRelease index or an amd64 Packages index of one of its components that
-# the InRelease lists as non-empty. apt only warns when an index fails to
-# download, so a capture taken while the mirror fails would otherwise be
-# saved with an index missing.
+# Both refuse a DIR that lacks a .deb or the apt sources. For every suite of
+# a binary (Types: deb) stanza of those sources, they also require the
+# InRelease index of the UBUNTU_SNAPSHOT that tools/audio/Dockerfile pins, and
+# exactly one amd64 Packages index of that snapshot for each configured
+# component that this InRelease lists as non-empty. Indexes of other
+# repositories or snapshots are ignored. apt only warns when an index fails to
+# download, so a capture taken while the mirror fails would otherwise be saved
+# with an index missing.
 #
 # export and seed run a small build on the audio toolchain base image through
 # tools/build-audio-image.sh. The cache mounts belong to the whole builder, so
@@ -70,10 +72,27 @@ dockerfile_header() {
   printf '%s\n\nFROM %s' "${syntax}" "${image}"
 }
 
+# apt's file name prefix for the lists of the pinned snapshot: the URI without
+# its scheme, with / turned into _. apt escapes other characters, which a
+# snapshot URI does not use.
+lists_prefix() {
+  local snapshot prefix
+  snapshot=$(sed -n 's/^ARG UBUNTU_SNAPSHOT=//p' "${root}/tools/audio/Dockerfile")
+  prefix=${snapshot#https://}
+  prefix=${prefix%/}
+  prefix=${prefix//\//_}
+  if [[ ! ${prefix} =~ ^[A-Za-z0-9.-]+(_[A-Za-z0-9.-]+)*$ ]]; then
+    echo "tools/audio/Dockerfile pins no plain https UBUNTU_SNAPSHOT" >&2
+    exit 1
+  fi
+  printf '%s\n' "${prefix}"
+}
+
 # Report what an exported cache holds, and fail if it cannot serve a build.
 check_cache() {
   local directory=$1 sources=$1/sources/ubuntu.sources
-  local packages=() releases=() indexes=() targets suite component
+  local packages=() indexes=() targets suite component release prefix
+  prefix=$(lists_prefix)
   shopt -s nullglob
   packages=("${directory}"/archives/*.deb)
   shopt -u nullglob
@@ -102,27 +121,27 @@ check_cache() {
     exit 1
   fi
   while read -r suite component; do
+    release=${directory}/lists/${prefix}_dists_${suite}_InRelease
     shopt -s nullglob
-    releases=("${directory}"/lists/snapshot.ubuntu.com_*_dists_"${suite}"_InRelease)
-    indexes=("${directory}"/lists/snapshot.ubuntu.com_*_dists_"${suite}"_"${component}"_binary-amd64_Packages*)
+    indexes=("${directory}/lists/${prefix}_dists_${suite}_${component}_binary-amd64_Packages"*)
     shopt -u nullglob
-    if (( ${#releases[@]} == 0 )); then
-      echo "${directory} has no InRelease index for ${suite}" >&2
+    if [[ ! -f ${release} ]]; then
+      echo "${directory} has no ${prefix} InRelease index for ${suite}" >&2
       exit 1
     fi
-    if (( ${#releases[@]} > 1 || ${#indexes[@]} > 1 )); then
-      echo "${directory} has indexes of several snapshots for ${suite}" >&2
+    if (( ${#indexes[@]} > 1 )); then
+      echo "${directory} has several Packages indexes for ${suite} ${component}" >&2
       exit 1
     fi
     if awk -v path="${component}/binary-amd64/Packages" \
-        '$3 == path && $2 > 0 { found = 1 } END { exit !found }' "${releases[0]}" \
+        '$3 == path && $2 > 0 { found = 1 } END { exit !found }' "${release}" \
         && (( ${#indexes[@]} == 0 )); then
-      echo "${directory} has no Packages index for ${suite} ${component}" >&2
+      echo "${directory} has no ${prefix} Packages index for ${suite} ${component}" >&2
       exit 1
     fi
   done <<<"${targets}"
   shopt -s nullglob
-  indexes=("${directory}"/lists/snapshot.ubuntu.com_*_Packages*)
+  indexes=("${directory}/lists/${prefix}_dists_"*_Packages*)
   shopt -u nullglob
   echo "${directory}: ${#packages[@]} packages, ${#indexes[@]} Packages indexes"
 }

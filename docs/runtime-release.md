@@ -106,12 +106,14 @@ no entry exists, it builds every audio image from the snapshot and exports the
 .debs, the signed indexes apt fetched and the base image's apt sources
 (`tools/audio-apt-cache.sh export`). The export fails if an index is missing,
 because apt only warns when one fails to download. For every suite of the
-base image's binary (`Types: deb`) sources, it needs the snapshot InRelease
-and each amd64 Packages index of the configured components that this InRelease
-lists as non-empty. The writer then clears all build cache, seeds only that
-export, rebuilds every image with snapshot.ubuntu.com resolving to 127.0.0.1,
-and exports again offline. It saves the entry only if all of that succeeds,
-and fails if the entry is then missing. All audio Dockerfiles share one
+base image's binary (`Types: deb`) sources, it needs the InRelease of the
+pinned `UBUNTU_SNAPSHOT` and exactly one amd64 Packages index of that snapshot
+for each configured component that this InRelease lists as non-empty; indexes
+of other repositories or snapshots are ignored. The writer then clears all
+build cache, seeds only that export, rebuilds every image with
+snapshot.ubuntu.com resolving to 127.0.0.1, and then exports again from the
+seeded mounts. It saves the entry only if all of that succeeds, and fails if
+the entry is then missing. All audio Dockerfiles share one
 `UBUNTU_SNAPSHOT`: a second snapshot would replace the first one's indexes in
 the shared lists mount.
 The key hashes the three audio Dockerfiles, the three toolchain manifests and
