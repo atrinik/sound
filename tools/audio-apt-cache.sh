@@ -13,9 +13,15 @@
 #
 #   key            Print the cache key. It hashes every file that decides the
 #                  package set, so a changed Dockerfile or manifest misses.
-#   export DIR     Copy the current builder's apt cache mounts into DIR.
+#   export DIR     Copy the current builder's apt cache mounts into DIR, with
+#                  the base image's apt sources.
 #   seed DIR       Copy an exported DIR into the current builder's apt cache
 #                  mounts.
+#
+# Both refuse a DIR that lacks a .deb, an InRelease index for a configured
+# suite, or a Packages index that such an InRelease lists as non-empty. apt
+# only warns when an index fails to download, so a capture taken while the
+# mirror fails would otherwise be saved with an index missing.
 #
 # export and seed run a small build on the audio toolchain base image through
 # tools/build-audio-image.sh. The cache mounts belong to the whole builder, so
@@ -64,16 +70,55 @@ dockerfile_header() {
 
 # Report what an exported cache holds, and fail if it cannot serve a build.
 check_cache() {
-  local directory=$1 packages=() indexes=()
+  local directory=$1 sources=$1/sources/ubuntu.sources
+  local packages=() releases=() indexes=() targets suite component
   shopt -s nullglob
   packages=("${directory}"/archives/*.deb)
-  indexes=("${directory}"/lists/*_InRelease)
   shopt -u nullglob
-  if (( ${#packages[@]} == 0 || ${#indexes[@]} == 0 )); then
-    echo "${directory} holds no .deb packages or no InRelease index" >&2
+  if (( ${#packages[@]} == 0 )) || [[ ! -s ${sources} ]]; then
+    echo "${directory} holds no .deb packages or no apt sources" >&2
     exit 1
   fi
-  echo "${directory}: ${#packages[@]} packages, ${#indexes[@]} release indexes"
+  # Every suite and component pair of the binary (Types: deb) deb822 sources.
+  targets=$(awk '
+    function flush(  i, j, s, c) {
+      if (types ~ / deb( |$)/ && suites != "" && components != "") {
+        split(suites, s, " ")
+        split(components, c, " ")
+        for (i in s) for (j in c) print s[i], c[j]
+      }
+      types = suites = components = ""
+    }
+    /^[[:space:]]*$/ { flush(); next }
+    /^Types:/ { $1 = ""; types = $0 }
+    /^Suites:/ { $1 = ""; suites = $0 }
+    /^Components:/ { $1 = ""; components = $0 }
+    END { flush() }
+  ' "${sources}")
+  if [[ -z ${targets} ]]; then
+    echo "${sources} configures no suites" >&2
+    exit 1
+  fi
+  while read -r suite component; do
+    shopt -s nullglob
+    releases=("${directory}"/lists/*_dists_"${suite}"_InRelease)
+    indexes=("${directory}"/lists/*_dists_"${suite}"_"${component}"_binary-amd64_Packages*)
+    shopt -u nullglob
+    if (( ${#releases[@]} != 1 )); then
+      echo "${directory} has no InRelease index for ${suite}" >&2
+      exit 1
+    fi
+    if awk -v path="${component}/binary-amd64/Packages" \
+        '$3 == path && $2 > 0 { found = 1 } END { exit !found }' "${releases[0]}" \
+        && (( ${#indexes[@]} != 1 )); then
+      echo "${directory} has no Packages index for ${suite} ${component}" >&2
+      exit 1
+    fi
+  done <<<"${targets}"
+  shopt -s nullglob
+  indexes=("${directory}"/lists/*_Packages*)
+  shopt -u nullglob
+  echo "${directory}: ${#packages[@]} packages, ${#indexes[@]} Packages indexes"
 }
 
 # Each call passes a new AUDIO_APT_CACHE_RUN so that BuildKit never reuses an
@@ -117,7 +162,8 @@ USER root
 ARG AUDIO_APT_CACHE_RUN
 RUN ${cache_mounts} \\
     mkdir -p /var/cache/apt/archives /var/lib/apt/lists \\
-        /audio-apt-cache/archives /audio-apt-cache/lists \\
+        /audio-apt-cache/archives /audio-apt-cache/lists /audio-apt-cache/sources \\
+    && cp /etc/apt/sources.list.d/ubuntu.sources /audio-apt-cache/sources/ \\
     && find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' \\
         -exec cp -t /audio-apt-cache/archives/ {} + \\
     && find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock \\

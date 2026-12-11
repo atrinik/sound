@@ -4,25 +4,18 @@ name: Audio apt cache
 # tools/audio-apt-cache.sh). On main it restores the entry for the current key,
 # which also keeps GitHub from evicting it after seven unused days. If the
 # entry is missing, it builds the audio toolchain images from
-# snapshot.ubuntu.com, exports their apt downloads, proves that both images
+# snapshot.ubuntu.com, exports their apt downloads, proves that the images
 # rebuild from the export alone with the mirror unreachable, and only then
-# saves it. Pull requests that touch its inputs run the same proof but never
-# save; GitHub would scope anything they saved to the pull request anyway.
+# saves it. Pull requests that touch its inputs run the same proof on main's
+# entry when their key matches, or on a fresh export when it does not, and
+# never save; GitHub would scope anything they saved to the pull request
+# anyway. To replace a bad entry, delete it (`gh cache delete KEY`) and run
+# this workflow on main.
 
 on:
   push:
     branches:
       - main
-    paths:
-      - .github/workflows/audio-apt-cache.yml
-      - manifests/audio-toolchain.json
-      - manifests/classic-audio-toolchain.json
-      - manifests/playtest-audio-toolchain.json
-      - tools/audio-apt-cache.sh
-      - tools/audio/Dockerfile
-      - tools/audio/classic-runtime.Dockerfile
-      - tools/audio/playtest.Dockerfile
-      - tools/build-audio-image.sh
   pull_request:
     branches:
       - main
@@ -67,14 +60,15 @@ jobs:
 
       - name: Restore cache
         id: restore
-        if: github.event_name != 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/audio-apt-cache
           key: ${{ steps.key.outputs.key }}
 
       - name: Log in to GitHub Container Registry
-        if: steps.restore.outputs.cache-hit != 'true'
+        if: >-
+          github.event_name == 'pull_request'
+          || steps.restore.outputs.cache-hit != 'true'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
@@ -84,20 +78,22 @@ jobs:
       - name: Build the toolchain images from the snapshot
         if: steps.restore.outputs.cache-hit != 'true'
         run: |
-          for dockerfile in tools/audio/Dockerfile tools/audio/playtest.Dockerfile; do
+          for dockerfile in tools/audio/*Dockerfile; do
             tools/build-audio-image.sh --platform linux/amd64 --file "${dockerfile}" .
           done
           tools/audio-apt-cache.sh export "${RUNNER_TEMP}/audio-apt-cache"
 
-      - name: Rebuild them from the export with the snapshot unreachable
-        if: steps.restore.outputs.cache-hit != 'true'
+      - name: Rebuild them from the cache with the snapshot unreachable
+        if: >-
+          github.event_name == 'pull_request'
+          || steps.restore.outputs.cache-hit != 'true'
         # Pruning drops both the cache mounts and the cached layers, so the apt
         # steps run again with only the seeded files. (--no-cache would replace
         # the seeded cache mounts with empty ones.)
         run: |
           docker builder prune --all --force
           tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"
-          for dockerfile in tools/audio/Dockerfile tools/audio/playtest.Dockerfile; do
+          for dockerfile in tools/audio/*Dockerfile; do
             tools/build-audio-image.sh --platform linux/amd64 \
               --add-host snapshot.ubuntu.com:127.0.0.1 --file "${dockerfile}" .
           done
@@ -110,3 +106,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/audio-apt-cache
           key: ${{ steps.key.outputs.key }}
+
+      # actions/cache/save only warns when an upload fails.
+      - name: Check that the cache was saved
+        if: >-
+          github.event_name != 'pull_request'
+          && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          fail-on-cache-miss: true

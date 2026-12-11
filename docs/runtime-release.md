@@ -99,23 +99,30 @@ further. Without the apt cache below, a near-total outage still fails the
 build and needs a re-run once the mirror recovers.
 
 Check jobs also restore an audio apt cache, so that pull requests build through
-a full outage. `.github/workflows/audio-apt-cache.yml` is its only writer. On
-main, when no entry exists for the current key, it builds the runtime and
-playtest images from the snapshot and exports the .debs and the signed indexes
-apt fetched (`tools/audio-apt-cache.sh export`). It then clears all build cache,
-seeds only that export, and rebuilds both images with snapshot.ubuntu.com
-resolving to 127.0.0.1. Only if both succeed does it save the entry. The key
-hashes the three audio Dockerfiles, the three toolchain manifests and the
-script, so any change to them starts a new entry. Each Check job restores the
-entry for its exact key and copies it into BuildKit's apt cache mounts
-(`tools/audio-apt-cache.sh seed`) before its first image build. The build is
-unchanged: apt checks every cached .deb against its index and fetches only
-what is missing. If the mirror fails, apt warns and keeps the cached indexes.
-Pull requests can read main's entries but cannot write them, and a pull request
-that touches the cache inputs runs the same proof without saving. The writer
-also runs on Mondays and Thursdays, which keeps the entry from GitHub's
-seven-day eviction. Release builds (`release.yml`) never restore the cache, so
-they always fetch from the snapshot. The cache covers only
+a full outage. `.github/workflows/audio-apt-cache.yml` is its only writer. It
+runs on every push to main, on Mondays and Thursdays and on demand; restoring
+the entry for the current key keeps it from GitHub's seven-day eviction. When
+no entry exists, it builds every audio image from the snapshot and exports the
+.debs, the signed indexes apt fetched and the base image's apt sources
+(`tools/audio-apt-cache.sh export`). The export fails if an index is missing:
+it needs an InRelease for every configured suite and every Packages index that
+InRelease lists as non-empty, because apt only warns when one fails to
+download. The writer then clears all build cache, seeds only that export, and
+rebuilds every image with snapshot.ubuntu.com resolving to 127.0.0.1. It saves
+the entry only if all of them succeed, and fails if the entry is then missing.
+The key hashes the three audio Dockerfiles, the three toolchain manifests and
+the script, so any change to them starts a new entry. Each Check job restores
+the entry for its exact key and copies it into BuildKit's apt cache mounts
+(`tools/audio-apt-cache.sh seed`) before its first image build, so the
+publisher's dry run in Asset validation also builds on the seeded mounts. The
+build is unchanged: apt checks every cached .deb against its index and fetches
+only what is missing. If the mirror fails, apt warns and keeps the cached
+indexes. Pull requests can read main's entries but cannot write them. A pull
+request that touches the cache inputs runs the same offline rebuild without
+saving: on main's entry when its key matches, otherwise on a fresh export.
+Release builds (`release.yml`) never restore the cache, so they always fetch
+from the snapshot. To replace a bad entry, delete it with
+`gh cache delete KEY` and run the workflow on main. The cache covers only
 snapshot.ubuntu.com: the base image, Dockerfile frontend, FreePats archive and
 license texts are still fetched on every build.
 
