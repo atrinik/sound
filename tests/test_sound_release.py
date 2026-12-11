@@ -1398,6 +1398,16 @@ class SourceManifestTests(unittest.TestCase):
             proof.index('tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"'),
         )
         self.assertIn("--add-host snapshot.ubuntu.com:127.0.0.1", proof)
+        self.assertLess(
+            proof.index("--add-host snapshot.ubuntu.com:127.0.0.1"),
+            proof.index('tools/audio-apt-cache.sh export "${RUNNER_TEMP}/audio-apt-cache-again"'),
+        )
+        # One apt lists mount serves every audio image, so they share a snapshot.
+        snapshots = {
+            re.search(r"(?m)^ARG UBUNTU_SNAPSHOT=(\S+)$", path.read_text(encoding="utf-8")).group(1)
+            for path in ROOT.glob("tools/audio/*Dockerfile")
+        }
+        self.assertEqual(1, len(snapshots))
         # --no-cache would replace the seeded cache mounts with empty ones.
         for text in (proof, script):
             code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
@@ -1456,7 +1466,11 @@ class SourceManifestTests(unittest.TestCase):
         base = re.search(r"(?m)^FROM (\S+)$", runtime_dockerfile).group(1)
         run_argument = r"\[--build-arg\]\[AUDIO_APT_CACHE_RUN=\d{8}T\d{6}\.\d{9}Z-\d+\]"
 
-        def write_cache(directory: Path, *, omit: str = "", source_types: str = "deb") -> None:
+        snapshot = "snapshot.ubuntu.com_ubuntu_20260810T000000Z"
+
+        def write_cache(
+            directory: Path, *, omit: str = "", source_types: str = "deb", extra: str = "",
+        ) -> None:
             """A cache of two suites: one offers main (non-empty) and universe
             (empty), the other is only configured in a deb-src stanza."""
             files = {
@@ -1475,14 +1489,18 @@ class SourceManifestTests(unittest.TestCase):
                 ),
             }
             for suite in ("noble", "noble-updates"):
-                files[f"lists/mirror_dists_{suite}_InRelease"] = (
+                files[f"lists/{snapshot}_dists_{suite}_InRelease"] = (
                     "SHA256:\n"
                     f" {'a' * 64}             1234 main/binary-amd64/Packages\n"
                     f" {'b' * 64}              321 main/binary-amd64/Packages.xz\n"
                     f" {'c' * 64}                0 universe/binary-amd64/Packages\n"
                     f" {'d' * 64}               32 universe/binary-amd64/Packages.xz\n"
                 )
-                files[f"lists/mirror_dists_{suite}_main_binary-amd64_Packages.lz4"] = "index"
+                files[f"lists/{snapshot}_dists_{suite}_main_binary-amd64_Packages.lz4"] = "index"
+            # A third-party repository with the same suite name is not checked.
+            files["lists/download.docker.com_linux_ubuntu_dists_noble_InRelease"] = "other"
+            if extra:
+                files[extra] = "other"
             for relative, content in files.items():
                 if relative == omit:
                     continue
@@ -1578,17 +1596,20 @@ class SourceManifestTests(unittest.TestCase):
             # A cache that lacks a .deb, the apt sources, an InRelease of a
             # configured binary suite, or a non-empty Packages index fails
             # before any build.
-            for omit, source_types, diagnostic in (
-                ("archives/ffmpeg.deb", "deb", "holds no .deb packages or no apt sources"),
-                ("sources/ubuntu.sources", "deb", "holds no .deb packages or no apt sources"),
-                ("lists/mirror_dists_noble-updates_InRelease", "deb", "no InRelease index for noble-updates"),
-                ("lists/mirror_dists_noble_main_binary-amd64_Packages.lz4", "deb",
+            for omit, source_types, extra, diagnostic in (
+                ("archives/ffmpeg.deb", "deb", "", "holds no .deb packages or no apt sources"),
+                ("sources/ubuntu.sources", "deb", "", "holds no .deb packages or no apt sources"),
+                (f"lists/{snapshot}_dists_noble-updates_InRelease", "deb", "",
+                 "no InRelease index for noble-updates"),
+                (f"lists/{snapshot}_dists_noble_main_binary-amd64_Packages.lz4", "deb", "",
                  "no Packages index for noble main"),
-                ("", "deb-src", "configures no suites"),
+                ("", "deb-src", "", "configures no suites"),
+                ("", "deb", "lists/snapshot.ubuntu.com_ubuntu_20261201T000000Z_dists_noble_InRelease",
+                 "indexes of several snapshots for noble"),
             ):
-                with self.subTest(omit=omit, source_types=source_types):
-                    damaged = temporary_path / f"damaged-{len(omit)}-{source_types}"
-                    write_cache(damaged, omit=omit, source_types=source_types)
+                with self.subTest(omit=omit, source_types=source_types, extra=extra):
+                    damaged = temporary_path / f"damaged-{len(omit)}-{source_types}-{len(extra)}"
+                    write_cache(damaged, omit=omit, source_types=source_types, extra=extra)
                     completed = run("seed", damaged.name)
                     self.assertEqual(1, completed.returncode)
                     self.assertIn(diagnostic, completed.stderr)

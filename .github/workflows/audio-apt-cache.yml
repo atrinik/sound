@@ -97,6 +97,9 @@ jobs:
             tools/build-audio-image.sh --platform linux/amd64 \
               --add-host snapshot.ubuntu.com:127.0.0.1 --file "${dockerfile}" .
           done
+          # Export again, offline, so that a pull request whose key matches
+          # main's entry still exercises export and its checks.
+          tools/audio-apt-cache.sh export "${RUNNER_TEMP}/audio-apt-cache-again"
 
       - name: Save cache
         if: >-

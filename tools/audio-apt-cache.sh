@@ -18,10 +18,12 @@
 #   seed DIR       Copy an exported DIR into the current builder's apt cache
 #                  mounts.
 #
-# Both refuse a DIR that lacks a .deb, an InRelease index for a configured
-# suite, or a Packages index that such an InRelease lists as non-empty. apt
-# only warns when an index fails to download, so a capture taken while the
-# mirror fails would otherwise be saved with an index missing.
+# Both refuse a DIR that lacks a .deb or the apt sources, or that lacks, for
+# a suite of a binary (Types: deb) stanza of those sources, its snapshot
+# InRelease index or an amd64 Packages index of one of its components that
+# the InRelease lists as non-empty. apt only warns when an index fails to
+# download, so a capture taken while the mirror fails would otherwise be
+# saved with an index missing.
 #
 # export and seed run a small build on the audio toolchain base image through
 # tools/build-audio-image.sh. The cache mounts belong to the whole builder, so
@@ -101,22 +103,26 @@ check_cache() {
   fi
   while read -r suite component; do
     shopt -s nullglob
-    releases=("${directory}"/lists/*_dists_"${suite}"_InRelease)
-    indexes=("${directory}"/lists/*_dists_"${suite}"_"${component}"_binary-amd64_Packages*)
+    releases=("${directory}"/lists/snapshot.ubuntu.com_*_dists_"${suite}"_InRelease)
+    indexes=("${directory}"/lists/snapshot.ubuntu.com_*_dists_"${suite}"_"${component}"_binary-amd64_Packages*)
     shopt -u nullglob
-    if (( ${#releases[@]} != 1 )); then
+    if (( ${#releases[@]} == 0 )); then
       echo "${directory} has no InRelease index for ${suite}" >&2
+      exit 1
+    fi
+    if (( ${#releases[@]} > 1 || ${#indexes[@]} > 1 )); then
+      echo "${directory} has indexes of several snapshots for ${suite}" >&2
       exit 1
     fi
     if awk -v path="${component}/binary-amd64/Packages" \
         '$3 == path && $2 > 0 { found = 1 } END { exit !found }' "${releases[0]}" \
-        && (( ${#indexes[@]} != 1 )); then
+        && (( ${#indexes[@]} == 0 )); then
       echo "${directory} has no Packages index for ${suite} ${component}" >&2
       exit 1
     fi
   done <<<"${targets}"
   shopt -s nullglob
-  indexes=("${directory}"/lists/*_Packages*)
+  indexes=("${directory}"/lists/snapshot.ubuntu.com_*_Packages*)
   shopt -u nullglob
   echo "${directory}: ${#packages[@]} packages, ${#indexes[@]} Packages indexes"
 }

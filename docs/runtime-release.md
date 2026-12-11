@@ -104,12 +104,16 @@ runs on every push to main, on Mondays and Thursdays and on demand; restoring
 the entry for the current key keeps it from GitHub's seven-day eviction. When
 no entry exists, it builds every audio image from the snapshot and exports the
 .debs, the signed indexes apt fetched and the base image's apt sources
-(`tools/audio-apt-cache.sh export`). The export fails if an index is missing:
-it needs an InRelease for every configured suite and every Packages index that
-InRelease lists as non-empty, because apt only warns when one fails to
-download. The writer then clears all build cache, seeds only that export, and
-rebuilds every image with snapshot.ubuntu.com resolving to 127.0.0.1. It saves
-the entry only if all of them succeed, and fails if the entry is then missing.
+(`tools/audio-apt-cache.sh export`). The export fails if an index is missing,
+because apt only warns when one fails to download. For every suite of the
+base image's binary (`Types: deb`) sources, it needs the snapshot InRelease
+and each amd64 Packages index of the configured components that this InRelease
+lists as non-empty. The writer then clears all build cache, seeds only that
+export, rebuilds every image with snapshot.ubuntu.com resolving to 127.0.0.1,
+and exports again offline. It saves the entry only if all of that succeeds,
+and fails if the entry is then missing. All audio Dockerfiles share one
+`UBUNTU_SNAPSHOT`: a second snapshot would replace the first one's indexes in
+the shared lists mount.
 The key hashes the three audio Dockerfiles, the three toolchain manifests and
 the script, so any change to them starts a new entry. Each Check job restores
 the entry for its exact key and copies it into BuildKit's apt cache mounts
@@ -118,8 +122,9 @@ publisher's dry run in Asset validation also builds on the seeded mounts. The
 build is unchanged: apt checks every cached .deb against its index and fetches
 only what is missing. If the mirror fails, apt warns and keeps the cached
 indexes. Pull requests can read main's entries but cannot write them. A pull
-request that touches the cache inputs runs the same offline rebuild without
-saving: on main's entry when its key matches, otherwise on a fresh export.
+request that touches the cache inputs runs the same offline rebuild and
+export without saving: on main's entry when its key matches, otherwise on a
+fresh export.
 Release builds (`release.yml`) never restore the cache, so they always fetch
 from the snapshot. To replace a bad entry, delete it with
 `gh cache delete KEY` and run the workflow on main. The cache covers only
