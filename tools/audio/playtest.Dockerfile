@@ -27,7 +27,12 @@ ARG CC0_SHA256=a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    sed -i \
+    printf '%s\n' \
+        'Acquire::Retries "10";' \
+        'Acquire::http::Timeout "60";' \
+        'Acquire::https::Timeout "60";' \
+        >/etc/apt/apt.conf.d/80atrinik-snapshot-retries \
+    && sed -i \
         -e "s|http://archive.ubuntu.com/ubuntu/|${UBUNTU_SNAPSHOT}/|" \
         -e "s|http://security.ubuntu.com/ubuntu/|${UBUNTU_SNAPSHOT}/|" \
         /etc/apt/sources.list.d/ubuntu.sources \
