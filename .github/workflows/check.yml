@@ -34,9 +34,26 @@ jobs:
           printf '%s' "${GHCR_TOKEN}"
           | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
+      - name: Compute audio apt cache key
+        id: audio-apt-key
+        run: |
+          key=$(tools/audio-apt-cache.sh key)
+          printf 'key=%s\n' "${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio apt cache from main
+        id: audio-apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.audio-apt-key.outputs.key }}
+
+      - name: Seed apt cache mounts from the audio apt cache
+        if: steps.audio-apt-cache.outputs.cache-hit == 'true'
+        run: tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"
+
       - name: Build pinned audio toolchain
         run: >-
-          docker build --platform linux/amd64
+          tools/build-audio-image.sh --platform linux/amd64
           --file tools/audio/Dockerfile --tag atrinik-sound-audio .
 
       - name: Validate package publisher
@@ -58,7 +75,7 @@ jobs:
   runtime-fixtures:
     name: Deterministic Opus fixtures
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,9 +89,26 @@ jobs:
           printf '%s' "${GHCR_TOKEN}"
           | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
+      - name: Compute audio apt cache key
+        id: audio-apt-key
+        run: |
+          key=$(tools/audio-apt-cache.sh key)
+          printf 'key=%s\n' "${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio apt cache from main
+        id: audio-apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.audio-apt-key.outputs.key }}
+
+      - name: Seed apt cache mounts from the audio apt cache
+        if: steps.audio-apt-cache.outputs.cache-hit == 'true'
+        run: tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"
+
       - name: Build pinned audio toolchain
         run: >-
-          docker build --platform linux/amd64
+          tools/build-audio-image.sh --platform linux/amd64
           --file tools/audio/Dockerfile --tag atrinik-sound-audio .
 
       - name: Preflight immutable source predecessors
@@ -133,6 +167,23 @@ jobs:
           printf '%s' "${GHCR_TOKEN}"
           | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
+      - name: Compute audio apt cache key
+        id: audio-apt-key
+        run: |
+          key=$(tools/audio-apt-cache.sh key)
+          printf 'key=%s\n' "${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio apt cache from main
+        id: audio-apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audio-apt-cache
+          key: ${{ steps.audio-apt-key.outputs.key }}
+
+      - name: Seed apt cache mounts from the audio apt cache
+        if: steps.audio-apt-cache.outputs.cache-hit == 'true'
+        run: tools/audio-apt-cache.sh seed "${RUNNER_TEMP}/audio-apt-cache"
+
       - name: Build pinned audio toolchain
         run: |
           job_started=$(date +%s)
@@ -144,7 +195,7 @@ jobs:
               "$(( $(date +%s) - job_started ))"
           }
           trap report_failure_timing EXIT
-          docker build --platform linux/amd64 \
+          tools/build-audio-image.sh --platform linux/amd64 \
             --file tools/audio/playtest.Dockerfile --tag atrinik-sound-audio .
           trap - EXIT
           printf 'playtest phase timing: toolchain=%ss\n' "$((SECONDS - started))"
